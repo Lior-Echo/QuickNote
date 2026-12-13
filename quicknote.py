@@ -48,6 +48,7 @@ LINE = "#e8dfca"
 FG = "#33312c"
 MUTED = "#9a948a"
 ACCENT = "#d98e2b"
+TITLE_BG = "#2f3542"
 
 FONT = "Microsoft YaHei"
 MONO = "Consolas"
@@ -58,7 +59,7 @@ MIN_W = 380
 MIN_H = 430
 DEFAULT_H = 620
 
-EDGE_SNAP = 8
+EDGE_SNAP = 3
 EDGE_STRIP = 0
 HIDE_DELAY = 500
 TYPO_GUARD = 2500
@@ -162,12 +163,25 @@ class NoteApp:
         w = max(MIN_W, min(w, root.winfo_screenwidth() - 40))
         h = max(MIN_H, min(h, root.winfo_screenheight() - 120))
 
+        try:
+            px = int(self.settings.get("x", -1))
+            py = int(self.settings.get("y", -1))
+        except Exception:
+            px = py = -1
+        if px < 0 or py < 0:
+            px = max(20, (root.winfo_screenwidth() - w) // 2)
+            py = 110
+
         root.title("随手记")
+        try:
+            root.overrideredirect(True)
+        except Exception:
+            pass
         try:
             root.iconbitmap(ICON)
         except Exception:
             pass
-        root.geometry("%dx%d" % (w, h))
+        root.geometry("%dx%d+%d+%d" % (w, h, px, py))
         root.resizable(True, True)
         root.minsize(MIN_W, MIN_H)
         root.configure(bg=BG)
@@ -196,6 +210,42 @@ class NoteApp:
         self.font_size = max(8, min(self.font_size, 24))
         self.editor_font = tkfont.Font(family=FONT, size=self.font_size)
         self.font_lbl = None
+
+        # ---------- 自绘标题栏 ----------
+        tbar = tk.Frame(root, bg=TITLE_BG, height=30)
+        tbar.pack(fill="x")
+        tbar.pack_propagate(False)
+
+        try:
+            from PIL import ImageTk
+            _im = Image.open(ICON).resize((18, 18))
+            self.tkicon = ImageTk.PhotoImage(_im)
+            tk.Label(tbar, image=self.tkicon, bg=TITLE_BG).pack(side="left", padx=(8, 6))
+        except Exception:
+            self.tkicon = None
+
+        self.ttl = tk.Label(tbar, text="随手记", bg=TITLE_BG, fg="#ffffff",
+                            font=(FONT, 9))
+        self.ttl.pack(side="left")
+
+        close_btn = tk.Label(tbar, text="\u2715", bg=TITLE_BG, fg="#ffffff",
+                             font=(FONT, 10), padx=12, cursor="hand2")
+        close_btn.pack(side="right", fill="y")
+        close_btn.bind("<Button-1>", lambda e: self.on_close())
+        close_btn.bind("<Enter>", lambda e: close_btn.configure(bg="#c0392b"))
+        close_btn.bind("<Leave>", lambda e: close_btn.configure(bg=TITLE_BG))
+
+        min_btn = tk.Label(tbar, text="\u2014", bg=TITLE_BG, fg="#ffffff",
+                           font=(FONT, 10), padx=12, cursor="hand2")
+        min_btn.pack(side="right", fill="y")
+        min_btn.bind("<Button-1>", lambda e: self.minimize())
+        min_btn.bind("<Enter>", lambda e: min_btn.configure(bg="#4a5366"))
+        min_btn.bind("<Leave>", lambda e: min_btn.configure(bg=TITLE_BG))
+
+        for w in (tbar, self.ttl):
+            w.bind("<ButtonPress-1>", self.tbar_press)
+            w.bind("<B1-Motion>", self.tbar_move)
+            w.bind("<ButtonRelease-1>", self.tbar_release)
 
         # ---------- 顶部 ----------
         head = tk.Frame(root, bg=HEAD)
@@ -268,6 +318,18 @@ class NoteApp:
         self.scroll.pack(side="right", fill="y")
         self.text.pack(side="left", fill="both", expand=True)
 
+        # 右下角缩放角
+        self.corner = tk.Frame(root, bg=BG, width=16, height=16,
+                               cursor="size_nw_se")
+        self.corner.place(relx=1.0, rely=1.0, anchor="se")
+        self.corner.lift()
+        self.corner.bind("<ButtonPress-1>", self.corner_press)
+        self.corner.bind("<B1-Motion>", self.corner_move)
+        self.corner.bind("<ButtonRelease-1>", self.corner_release)
+        self.corner_start = None
+        self.drag_off = None
+        self.armed = False
+
         self.text.bind("<KeyRelease>", self.on_key)
         self.text.bind("<<Paste>>", lambda e: self.on_key())
         self.text.bind("<MouseWheel>", self.on_text_wheel)
@@ -281,6 +343,7 @@ class NoteApp:
         self.load_current()
         self.tick()
 
+        root.bind("<Map>", self.on_map, add="+")
         root.bind("<Configure>", self.on_configure, add="+")
         root.bind("<ButtonRelease-1>", self.on_release, add="+")
         root.bind("<Button-1>", self.on_click, add="+")
@@ -288,6 +351,8 @@ class NoteApp:
         if HAS_TRAY and self.settings.get("tray", True):
             self.start_tray()
 
+        self.root.after(1000, lambda: setattr(self, "armed", True))
+        self.root.after(250, self.remove_maximize)
         self.root.after(300, self.apply_taskbar_visibility)
         if self.autostart_enabled():
             self.set_autostart(True)
@@ -625,7 +690,7 @@ class NoteApp:
         self.root.withdraw()
 
     def apply_taskbar_visibility(self):
-        """始终在任务栏显示图标（托盘照常可用）"""
+        """无边框窗口：靠 WS_EX_APPWINDOW 让它出现在任务栏"""
         try:
             u = ctypes.windll.user32
             h = self.hwnd()
@@ -790,6 +855,66 @@ class NoteApp:
         self.settings["width"] = self.root.winfo_width()
         self.save_settings()
 
+    def tbar_press(self, event):
+        self.drag_off = (event.x_root - self.root.winfo_x(),
+                         event.y_root - self.root.winfo_y())
+
+    def tbar_move(self, event):
+        if not getattr(self, "drag_off", None):
+            return
+        dx, dy = self.drag_off
+        self.root.geometry("+%d+%d" % (event.x_root - dx, event.y_root - dy))
+
+    def tbar_release(self, event):
+        self.drag_off = None
+        self.armed = False
+        self.update_dock()
+
+    def save_pos(self):
+        try:
+            self.settings["x"] = self.root.winfo_x()
+            self.settings["y"] = self.root.winfo_y()
+            self.save_settings()
+        except Exception:
+            pass
+
+    def minimize(self):
+        """无边框窗口用 Win32 最小化（Tk 的 iconify 对 override-redirect 无效）"""
+        try:
+            ctypes.windll.user32.ShowWindow(self.hwnd(), 6)   # SW_MINIMIZE
+        except Exception:
+            pass
+
+    def on_map(self, event=None):
+        try:
+            if not self.root.overrideredirect():
+                self.root.overrideredirect(True)
+                self.apply_taskbar_visibility()
+        except Exception:
+            pass
+
+    def corner_press(self, event):
+        self.corner_start = (event.x_root, event.y_root,
+                             self.root.winfo_width(), self.root.winfo_height())
+
+    def corner_move(self, event):
+        if not self.corner_start:
+            return
+        x0, y0, w0, h0 = self.corner_start
+        nw = w0 + (event.x_root - x0)
+        nh = h0 + (event.y_root - y0)
+        nw = max(MIN_W, min(nw, self.root.winfo_screenwidth() - 20))
+        nh = max(MIN_H, min(nh, self.root.winfo_screenheight() - 60))
+        self.root.geometry("%dx%d" % (nw, nh))
+
+    def corner_release(self, event):
+        self.corner_start = None
+        self.drag_off = None
+        self.armed = False
+        self.settings["width"] = self.root.winfo_width()
+        self.settings["height"] = self.root.winfo_height()
+        self.save_settings()
+
     def on_configure(self, event=None):
         """窗口尺寸变化后延时保存（拖动边框时不会每帧都写盘）"""
         if event is not None and event.widget is not self.root:
@@ -876,17 +1001,52 @@ class NoteApp:
     def update_dock(self):
         if self.hidden or self.animating or self.resize_start or self.in_tray:
             return
-        x, y = self.root.winfo_x(), self.root.winfo_y()
-        ow, _ = self.outer_size()
-        sw = self.root.winfo_screenwidth()
+        self.dock = self.real_dock()
+
+    def real_dock(self):
+        """按窗口真实位置判断有没有贴边；没贴边就返回 None"""
+        try:
+            x, y = self.root.winfo_x(), self.root.winfo_y()
+            ow, _ = self.outer_size()
+            sw = self.root.winfo_screenwidth()
+        except Exception:
+            return None
         if y <= EDGE_SNAP:
-            self.dock = "top"
-        elif x <= EDGE_SNAP:
-            self.dock = "left"
-        elif x + ow >= sw - EDGE_SNAP:
-            self.dock = "right"
-        else:
-            self.dock = None
+            return "top"
+        if x <= EDGE_SNAP:
+            return "left"
+        if x + ow >= sw - EDGE_SNAP:
+            return "right"
+        return None
+
+    def remove_maximize(self):
+        """去掉最大化的按钮和双击标题栏放大的能力"""
+        try:
+            u = ctypes.windll.user32
+            h = self.hwnd()
+            GWL_STYLE = -16
+            WS_MAXIMIZEBOX = 0x00010000
+            WS_THICKFRAME = 0x00040000
+            st = u.GetWindowLongW(h, GWL_STYLE) & 0xFFFFFFFF
+            st = st & ~WS_MAXIMIZEBOX & ~WS_THICKFRAME
+            val = st if st < 0x80000000 else st - 0x100000000
+            u.SetWindowLongW(h, GWL_STYLE, val)
+            u.SetWindowPos(h, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)
+        except Exception:
+            pass
+
+    def undo_maximize(self):
+        """万一被最大化（Win+上 之类），立刻恢复"""
+        try:
+            u = ctypes.windll.user32
+            h = self.hwnd()
+            if u.GetWindowLongW(h, -16) & 0x01000000:
+                u.ShowWindow(h, 9)      # SW_RESTORE
+                w = int(self.settings.get("width", WIDTH))
+                hh = int(self.settings.get("height", DEFAULT_H))
+                self.root.geometry("%dx%d" % (w, hh))
+        except Exception:
+            pass
 
     # ================= 动画 =================
     def raise_above(self):
@@ -971,7 +1131,12 @@ class NoteApp:
         anim()
 
     def schedule_hide(self):
-        if self.hide_job or self.hidden or not self.dock or self.resize_start:
+        if not getattr(self, "armed", False):
+            return
+        if self.hide_job or self.hidden or self.resize_start:
+            return
+        if not self.real_dock():
+            self.dock = None
             return
         self.hide_job = self.root.after(HIDE_DELAY, self.do_hide)
 
@@ -987,7 +1152,11 @@ class NoteApp:
         self.hide_job = None
         if time.time() * 1000 - self.last_key < TYPO_GUARD:
             return
-        if self.dock and not self.hidden and not self.animating:
+        # 真正检查一次位置：没贴边就不收
+        self.dock = self.real_dock()
+        if not self.dock:
+            return
+        if not self.hidden and not self.animating:
             hx, hy = self.hidden_pos()
             self.slide_to(hx, hy, hide=True)
 
@@ -998,6 +1167,8 @@ class NoteApp:
                 self.animating = False
                 if self.dock:
                     self.hidden = self.root.winfo_y() != self.visible_pos()[1]
+
+            self.undo_maximize()
 
             if self.pending:
                 act, self.pending = self.pending, None
