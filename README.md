@@ -1,3 +1,5 @@
+> **v1.3** · 2026-12-13 · [下载最新版](../../releases/latest) · [版本历史](CHANGELOG.md)
+
 # 随手记 Quick Note
 
 一个用 Python + tkinter 写的 Windows 临时笔记小窗口。
