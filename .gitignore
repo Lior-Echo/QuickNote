@@ -1,0 +1,23 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# ---- PyInstaller ----
+build/
+dist/
+*.spec
+
+# ---- 运行时生成的数据（含个人笔记，不应提交）----
+notes.json
+settings.json
+_show.flag
+
+# ---- 打包产物 ----
+*.exe
+
+# ---- 编辑器 ----
+.vscode/
+.idea/
+*.swp
+.DS_Store
