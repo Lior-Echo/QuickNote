@@ -23,6 +23,7 @@
 - **窗口可拉伸**：拖右下角改宽高，**尺寸和位置自动记住**
 - **字体可调**：8~24 号，设置面板点 ＋/－ 或 `Ctrl + 滚轮`
 - **微软雅黑**：比默认字体更醒目
+- **自适应屏幕**：贴边判定按所在显示器的真实边界 + DPI 缩放计算，多显示器 / 不同分辨率 / 不同缩放都能用
 - **全屏保护**：前台是真全屏应用（游戏、F11）时不会被拉出来
 
 ![设置面板](screenshots/settings.png)
@@ -118,6 +119,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 - 窗口移动用 Win32 `SetWindowPos`，比 Tk 的 `geometry()` 快一倍且不触发界面重排
 - 动画固定 7 帧（约 90ms），窗口再大也不会拖慢
 - 边缘吸附每 90ms 检查一次窗口实际位置，不依赖鼠标事件
+- 屏幕边界用 `MonitorFromWindow + GetMonitorInfo` 取当前显示器，阈值用 `GetDpiForWindow` 按缩放换算
 - 标签栏用 Canvas + 内嵌 Frame 实现横向滚动，`ensure_visible()` 保证当前标签永远可见
 - 尺寸记忆用 `<Configure>` 防抖 600ms 写盘，拖动时不会每帧写文件
 - 字体按 `Microsoft YaHei → 微软雅黑 → Microsoft YaHei UI → SimHei` 顺序探测，兼容中英文系统

@@ -88,6 +88,41 @@ class RECT(ctypes.Structure):
                 ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
 
 
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_ulong),
+                ("rcMonitor", RECT),
+                ("rcWork", RECT),
+                ("dwFlags", ctypes.c_ulong)]
+
+
+def monitor_bounds(hwnd):
+    """窗口所在显示器的范围 (left, top, right, bottom)；多显示器各自算"""
+    try:
+        u = ctypes.windll.user32
+        hmon = u.MonitorFromWindow(hwnd, 2)      # MONITOR_DEFAULTTONEAREST
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(MONITORINFO)
+        if u.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+            r = mi.rcMonitor
+            return r.left, r.top, r.right, r.bottom
+    except Exception:
+        pass
+    return None
+
+
+def dpi_scale(hwnd):
+    """当前窗口所在显示器的缩放比例（100% = 1.0）"""
+    try:
+        d = ctypes.windll.user32.GetDpiForWindow(hwnd)
+        if d:
+            return max(1.0, d / 96.0)
+    except Exception:
+        pass
+    return 1.0
+
+
+
+
 def outer_rect(hwnd):
     if not hwnd:
         return None
@@ -160,16 +195,22 @@ class NoteApp:
             h = int(self.settings.get("height", DEFAULT_H))
         except Exception:
             h = DEFAULT_H
-        w = max(MIN_W, min(w, root.winfo_screenwidth() - 40))
-        h = max(MIN_H, min(h, root.winfo_screenheight() - 120))
+        # 夹到当前主显示器范围内（换到小屏也不会超出去）
+        sw = root.winfo_screenwidth()
+        sh = root.winfo_screenheight()
+        w = max(MIN_W, min(w, sw - 40))
+        h = max(MIN_H, min(h, sh - 80))
 
         try:
             px = int(self.settings.get("x", -1))
             py = int(self.settings.get("y", -1))
         except Exception:
             px = py = -1
-        if px < 0 or py < 0:
-            px = max(20, (root.winfo_screenwidth() - w) // 2)
+        # 位置也要保证在当前屏幕里（换电脑后旧坐标可能越界）
+        px = max(0, min(px, max(0, sw - w)))
+        py = max(0, min(py, max(0, sh - h)))
+        if px <= 0 and py <= 0:
+            px = max(20, (sw - w) // 2)
             py = 110
 
         root.title("随手记")
@@ -956,25 +997,26 @@ class NoteApp:
     def visible_pos(self):
         x, y = self.root.winfo_x(), self.root.winfo_y()
         ow, _ = self.outer_size()
-        sw = self.root.winfo_screenwidth()
+        left, top, right, bottom, sc = self.screen_box()
         if self.dock == "left":
-            return 0, y
+            return left, y
         if self.dock == "right":
-            return sw - ow, y
+            return right - ow, y
         if self.dock == "top":
-            return x, 0
+            return x, top
         return x, y
 
     def hidden_pos(self):
         x, y = self.root.winfo_x(), self.root.winfo_y()
         ow, oh = self.outer_size()
-        sw = self.root.winfo_screenwidth()
+        left, top, right, bottom, sc = self.screen_box()
+        strip = int(round(EDGE_STRIP * sc))
         if self.dock == "left":
-            return -(ow - EDGE_STRIP), y
+            return left - (ow - strip), y
         if self.dock == "right":
-            return sw - EDGE_STRIP, y
+            return right - strip, y
         if self.dock == "top":
-            return x, -(oh - EDGE_STRIP)
+            return x, top - (oh - strip)
         return x, y
 
     # ================= 事件 =================
@@ -1003,19 +1045,31 @@ class NoteApp:
             return
         self.dock = self.real_dock()
 
+    def screen_box(self):
+        """(左, 上, 右, 下, 缩放) —— 全部按当前窗口所在屏幕实时算"""
+        mb = monitor_bounds(self.hwnd())
+        if not mb:
+            sw = self.root.winfo_screenwidth()
+            sh = self.root.winfo_screenheight()
+            mb = (0, 0, sw, sh)
+        left, top, right, bottom = mb
+        sc = dpi_scale(self.hwnd())
+        return left, top, right, bottom, sc
+
     def real_dock(self):
         """按窗口真实位置判断有没有贴边；没贴边就返回 None"""
         try:
             x, y = self.root.winfo_x(), self.root.winfo_y()
             ow, _ = self.outer_size()
-            sw = self.root.winfo_screenwidth()
         except Exception:
             return None
-        if y <= EDGE_SNAP:
+        left, top, right, bottom, sc = self.screen_box()
+        snap = max(2, int(round(EDGE_SNAP * sc)))
+        if y <= top + snap:
             return "top"
-        if x <= EDGE_SNAP:
+        if x <= left + snap:
             return "left"
-        if x + ow >= sw - EDGE_SNAP:
+        if x + ow >= right - snap:
             return "right"
         return None
 
@@ -1203,12 +1257,14 @@ class NoteApp:
                     ow, oh = self.outer_size()
 
                     if self.hidden:
+                        left, top, right, bottom, sc = self.screen_box()
+                        rev = max(4, int(round(12 * sc)))
                         if self.dock == "top":
-                            in_zone = py <= EDGE_STRIP + 12 and (x <= px <= x + ow)
+                            in_zone = py <= top + rev and (x <= px <= x + ow)
                         elif self.dock == "left":
-                            in_zone = px <= EDGE_STRIP + 12 and (y <= py <= y + oh)
+                            in_zone = px <= left + rev and (y <= py <= y + oh)
                         else:
-                            in_zone = px >= sw - EDGE_STRIP - 12 and (y <= py <= y + oh)
+                            in_zone = px >= right - rev and (y <= py <= y + oh)
                         if in_zone and not foreground_fullscreen(self.hwnd()):
                             if not self.animating and self.hidden:
                                 self.raise_above()
@@ -1227,12 +1283,14 @@ class NoteApp:
                     sw = self.root.winfo_screenwidth()
                     x, y = self.root.winfo_x(), self.root.winfo_y()
                     ow, oh = self.outer_size()
+                    left, top, right, bottom, sc = self.screen_box()
+                    rev = max(4, int(round(12 * sc)))
                     if self.dock == "top":
-                        in_zone = py <= EDGE_STRIP + 12 and (x <= px <= x + ow)
+                        in_zone = py <= top + rev and (x <= px <= x + ow)
                     elif self.dock == "left":
-                        in_zone = px <= EDGE_STRIP + 12 and (y <= py <= y + oh)
+                        in_zone = px <= left + rev and (y <= py <= y + oh)
                     else:
-                        in_zone = px >= sw - EDGE_STRIP - 12 and (y <= py <= y + oh)
+                        in_zone = px >= right - rev and (y <= py <= y + oh)
                     if in_zone and not foreground_fullscreen(self.hwnd()):
                         self.show_from_tray()
                         self.raise_above()
