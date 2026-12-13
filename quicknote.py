@@ -1,4 +1,3 @@
-# 版本：v1.3（2026-12-13）—— 详见 CHANGELOG.md
 # -*- coding: utf-8 -*-
 """随手记 - 临时笔记
 
@@ -61,6 +60,7 @@ MIN_H = 430
 DEFAULT_H = 620
 
 EDGE_SNAP = 3
+SNAP_DIST = 24      # 松手时离边缘多近就吸附（逻辑像素，会按 DPI 放大）
 EDGE_STRIP = 0
 HIDE_DELAY = 500
 TYPO_GUARD = 2500
@@ -452,16 +452,10 @@ class NoteApp:
             pass
 
     def note_title(self, i):
+        """只用你自己起的名字；没起就显示「未命名」，绝不再从正文自动生成"""
         n = self.notes[i]
         t = (n.get("title") or "").strip()
-        if t:
-            return t[:10]
-        body = (n.get("text") or "").strip()
-        if body:
-            line = body.splitlines()[0].strip().lstrip("#-* ").strip()
-            if line:
-                return line[:10]
-        return "未命名"
+        return t[:12] if t else "未命名"
 
     def set_font_size(self, size):
         self.font_size = max(8, min(int(size), 24))
@@ -550,7 +544,7 @@ class NoteApp:
                        font=(FONT, 10), highlightthickness=1,
                        highlightbackground=LINE, highlightcolor=ACCENT, width=24)
         ent.pack(padx=16, ipady=5, fill="x")
-        ent.insert(0, cur)
+        ent.insert(0, "" if cur == "未命名" else cur)
         ent.select_range(0, "end")
         ent.focus_set()
 
@@ -943,8 +937,33 @@ class NoteApp:
 
     def tbar_release(self, event):
         self.drag_off = None
-        self.armed = False
+        self.snap_to_edge()
+        self.save_pos()
         self.update_dock()
+        # 拖完先暂停收纳，0.7 秒后恢复（否则松手瞬间就会缩起来）
+        self.armed = False
+        self.root.after(700, lambda: setattr(self, "armed", True))
+
+    def snap_to_edge(self):
+        """松手时离边缘够近就贴上去（真正的「吸附」）"""
+        try:
+            left, top, right, bottom, sc = self.screen_box()
+            x, y = self.root.winfo_x(), self.root.winfo_y()
+            ow, oh = self.outer_size()
+            d = int(round(SNAP_DIST * sc))
+            if abs(y - top) <= d:
+                self.dock = "top"
+                self.move_to(x, top)
+            elif abs(x - left) <= d:
+                self.dock = "left"
+                self.move_to(left, y)
+            elif abs((x + ow) - right) <= d:
+                self.dock = "right"
+                self.move_to(right - ow, y)
+            else:
+                self.dock = None
+        except Exception:
+            pass
 
     def save_pos(self):
         try:
