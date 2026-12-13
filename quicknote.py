@@ -242,6 +242,8 @@ class NoteApp:
         self.settings_win = None
         self.pending = None
         self.dirty = False
+        self.loading = False
+        self._last_tab_title = ""
 
         # 编辑器字体（可调）
         try:
@@ -371,8 +373,10 @@ class NoteApp:
         self.drag_off = None
         self.armed = False
 
+        self.text.bind("<<Modified>>", self.on_modified)
         self.text.bind("<KeyRelease>", self.on_key)
         self.text.bind("<<Paste>>", lambda e: self.on_key())
+        self.text.bind("<Control-z>", lambda e: (self.root.after(30, self.on_key), None)[1])
         self.text.bind("<MouseWheel>", self.on_text_wheel)
         self.text.bind("<Control-s>", lambda e: (self.save_now(), "break")[1])
         self.text.bind("<Control-plus>", lambda e: (self.bump_font(1), "break")[1])
@@ -412,14 +416,22 @@ class NoteApp:
         return {}
 
     def save_data(self):
+        """原子写入：先写临时文件再替换，断电也不会写坏 notes.json"""
         try:
             self.notes[self.cur]["updated"] = now_stamp()
         except Exception:
             pass
+        tmp = DATA + ".tmp"
         try:
-            with open(DATA, "w", encoding="utf-8") as f:
+            with open(tmp, "w", encoding="utf-8") as f:
                 json.dump({"notes": self.notes, "current": self.cur},
                           f, ensure_ascii=False, indent=2)
+                f.flush()
+                try:
+                    os.fsync(f.fileno())
+                except Exception:
+                    pass
+            os.replace(tmp, DATA)
             self.dirty = False
         except Exception:
             pass
@@ -591,6 +603,10 @@ class NoteApp:
             for seq in ("<MouseWheel>", "<Shift-MouseWheel>"):
                 chip.bind(seq, self.on_tab_wheel)
         self.tab_canvas.configure(scrollregion=self.tab_canvas.bbox("all"))
+        try:
+            self._last_tab_title = self.note_title(self.cur)
+        except Exception:
+            pass
         self.root.after(30, self.ensure_visible)
 
     def load_current(self):
@@ -598,9 +614,14 @@ class NoteApp:
             text = self.notes[self.cur].get("text", "")
         except Exception:
             text = ""
-        self.text.delete("1.0", "end")
-        self.text.insert("1.0", text)
-        self.text.edit_reset()
+        self.loading = True
+        try:
+            self.text.delete("1.0", "end")
+            self.text.insert("1.0", text)
+            self.text.edit_reset()
+            self.text.edit_modified(False)
+        finally:
+            self.loading = False
         self.update_count()
         self.state_lbl.config(text="")
 
@@ -671,16 +692,22 @@ class NoteApp:
         self.count_lbl.config(text="%d 字" % n)
 
     def on_key(self, event=None):
+        """任何改动都立刻落盘（不等松手）"""
         self.last_key = time.time() * 1000
         self.update_count()
         self.dirty = True
-        self.state_lbl.config(text="输入中…", fg=MUTED)
-        if self.save_job:
-            try:
-                self.root.after_cancel(self.save_job)
-            except Exception:
-                pass
-        self.save_job = self.root.after(SAVE_DELAY, self.save_now)
+        self.save_now()
+
+    def on_modified(self, event=None):
+        """Text 内容一变化就保存（打字、粘贴、撤销都算）"""
+        if getattr(self, "loading", False):
+            return
+        try:
+            if self.text.edit_modified():
+                self.text.edit_modified(False)
+                self.on_key()
+        except Exception:
+            pass
 
     def save_now(self):
         self.save_job = None
@@ -692,8 +719,15 @@ class NoteApp:
         except Exception:
             return
         self.save_data()
-        self.state_lbl.config(text="已保存", fg=MUTED)
-        self.render_tabs()
+        if self.state_lbl.cget("text") != "已保存":
+            self.state_lbl.config(text="已保存", fg=MUTED)
+        try:
+            title = self.note_title(self.cur)
+        except Exception:
+            title = ""
+        if title != self._last_tab_title:
+            self._last_tab_title = title
+            self.render_tabs()
 
     # ================= 托盘 =================
     def tray_image(self):
@@ -921,6 +955,7 @@ class NoteApp:
 
     def minimize(self):
         """无边框窗口用 Win32 最小化（Tk 的 iconify 对 override-redirect 无效）"""
+        self.save_now()
         try:
             ctypes.windll.user32.ShowWindow(self.hwnd(), 6)   # SW_MINIMIZE
         except Exception:
@@ -1204,6 +1239,7 @@ class NoteApp:
 
     def do_hide(self):
         self.hide_job = None
+        self.save_now()
         if time.time() * 1000 - self.last_key < TYPO_GUARD:
             return
         # 真正检查一次位置：没贴边就不收
